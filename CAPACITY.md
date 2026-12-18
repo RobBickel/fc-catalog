@@ -8,6 +8,11 @@ Numbers behind any "at scale" claim (CLAUDE.md §6). Measured, never estimated.
 
 | 2026-12-17 | Dev Mac, Postgres 17 in Docker, **1,000,000 synthetic titles** (`scripts/synthetic-catalog.sql`, 722 MB), 200k with metrics | Admin query API, median of 5 warm runs | newest first 12 ms · by views 8 ms · by name 7 ms · search "silent" 99 ms · genre + by views 22 ms · status filter 9 ms · 40 pages deep by views 7 ms/page · facets 400 ms cold, 2 ms cached (60 s) · **worst: two selective filters with no match 685 ms** |
 
+| 2026-12-17 | Same 1M-title database, **23 rail definitions** (20 genre collections with mixed rankings, new releases, trending, an editorial rail with a pin) | `GET /v1/home` and `POST /admin/v1/rails/preview` | home cold 254 ms (884 tiles), cached 4.8 ms (stale-while-revalidate, so viewers never wait on a rebuild) · preview: 90s Crime newest 34 ms, Sci-Fi trending 66 ms, Drama most-completed 152 ms (the 10,000-match count dominates) |
+
+Rails first resolved cold in 3.8 s: every rail also counted its matches, and "newest"/"most completed" had no index in their
+sort order. V5 adds partial indexes per ranking on published titles; the home screen skips counts.
+
 Before metrics moved onto the title row (V3), sorting by views joined a separate table: 219 ms per page, 223 ms per page
 deep. The worst case (genre + type with zero matches, sorted by date) walks the date index and counts the whole table;
 it's the measured trigger for a search engine (OpenSearch) behind the admin query once it matters (§6.1a).

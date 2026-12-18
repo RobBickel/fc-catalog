@@ -16,7 +16,7 @@ interface CatalogStore {
     fun rails(): List<RailDef>
     fun setRails(rails: List<RailDef>)
     /** Resolves a rail definition: published titles only, ranked, pinned, limited. */
-    fun resolve(def: RailDef, countCap: Int = 10_000): Resolved
+    fun resolve(def: RailDef, countCap: Int = 10_000, count: Boolean = true): Resolved
 
     /** Server-side search/filter/sort with keyset paging. Totals are exact up to countCap, then flagged as estimates. */
     fun query(q: TitleQuery, countCap: Int = 10_000): TitlePage
@@ -43,7 +43,7 @@ object Cursor {
 
 /** The home screen: enabled rails in order, each resolved; empty rails left out. */
 fun CatalogStore.home(): Home =
-    Home(rails().filter { it.enabled }.map { r -> HomeRail(r.id, r.name, resolve(r).titles.map { it.title }) }.filter { it.titles.isNotEmpty() })
+    Home(rails().filter { it.enabled }.map { r -> HomeRail(r.id, r.name, resolve(r, count = false).titles.map { it.title }) }.filter { it.titles.isNotEmpty() })
 
 /** Pins go to their positions (1-based) after ranking; a pinned title isn't repeated elsewhere. */
 fun applyPins(ranked: List<TitleRow>, pins: List<Pin>, pinned: Map<String, TitleRow>, limit: Int): List<TitleRow> {
@@ -78,7 +78,7 @@ class MemoryStore(private val clock: Clock = Clock.systemUTC()) : CatalogStore {
     @Synchronized override fun rails() = railList
     @Synchronized override fun setRails(rails: List<RailDef>) { railList = rails }
 
-    @Synchronized override fun resolve(def: RailDef, countCap: Int): Resolved {
+    @Synchronized override fun resolve(def: RailDef, countCap: Int, count: Boolean): Resolved {
         val live = titles.values.filter { it.status == Status.PUBLISHED }.map { row(it) }
         val rule = def.rule
         val candidates = if (def.kind == "editorial") def.titleIds.mapNotNull { id -> live.firstOrNull { it.title.id == id } }

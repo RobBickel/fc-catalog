@@ -118,7 +118,7 @@ class PostgresStore(private val ds: DataSource, private val clock: Clock = Clock
         return TitleRow(rec.title, rec.status, rec.source, rec.updatedAt, m)
     }
 
-    override fun resolve(def: RailDef, countCap: Int): Resolved = tx { c ->
+    override fun resolve(def: RailDef, countCap: Int, count: Boolean): Resolved = tx { c ->
         val where = mutableListOf("t.status = 'published'"); val binds = mutableListOf<(java.sql.PreparedStatement, Int) -> Unit>()
         val rule = def.rule
         if (def.kind == "editorial") {
@@ -143,14 +143,15 @@ class PostgresStore(private val ds: DataSource, private val clock: Clock = Clock
             st.setInt(i, def.limit + def.pins.size)
             st.executeQuery().use { rs -> buildList { while (rs.next()) add(titleRow(rs)) } }
         }
-        val count = c.prepareStatement("SELECT count(*) FROM (SELECT 1 FROM titles t WHERE $whereSql LIMIT ?) x").use { st ->
+        // The home screen never shows counts, so it skips them; the admin preview asks for them.
+        val matched = if (!count) ranked.size else c.prepareStatement("SELECT count(*) FROM (SELECT 1 FROM titles t WHERE $whereSql LIMIT ?) x").use { st ->
             st.setInt(bindWhere(st), countCap + 1); st.executeQuery().use { it.next(); it.getInt(1) }
         }
         val pinned = if (def.pins.isEmpty()) emptyMap() else c.prepareStatement("SELECT t.* FROM titles t WHERE t.status = 'published' AND t.id = ANY(?)").use { st ->
             st.setArray(1, c.createArrayOf("text", def.pins.map { it.titleId }.toTypedArray()))
             st.executeQuery().use { rs -> buildMap { while (rs.next()) titleRow(rs).let { put(it.title.id, it) } } }
         }
-        Resolved(applyPins(ranked, def.pins, pinned, def.limit), minOf(count, countCap), count > countCap)
+        Resolved(applyPins(ranked, def.pins, pinned, def.limit), minOf(matched, countCap), matched > countCap)
     }
 
     // Sort expression, direction (true = descending) and how to bind a cursor value. Ties always break on id ascending.

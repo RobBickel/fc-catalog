@@ -26,10 +26,21 @@ private fun constantTimeEquals(a: String, b: String) = MessageDigest.isEqual(a.t
  * Admin API (fc-contracts openapi/catalog-admin.yaml) behind an admin token; roles come with the admin UI (§6.3).
  * assetsDir: catalog-relative artwork (and in dev, packaged media) served under /v1/; production puts a CDN in front.
  */
-/** The resolved home screen is the same for every viewer (non-personal), so it's cached; any admin write clears it. */
+/**
+ * The resolved home screen is the same for every viewer (non-personal), so it's cached. When it expires, viewers keep
+ * getting the previous one while a single background refresh runs (no viewer waits on a rebuild). An admin write clears
+ * it, so a takedown is gone from the very next request.
+ */
 class HomeCache(private val store: CatalogStore, private val ttlMs: Long = 30_000) {
     @Volatile private var cached: Pair<Long, Home>? = null
-    fun get(): Home = cached?.takeIf { System.currentTimeMillis() - it.first < ttlMs }?.second ?: store.home().also { cached = System.currentTimeMillis() to it }
+    private val refreshing = java.util.concurrent.atomic.AtomicBoolean(false)
+    fun get(): Home {
+        val c = cached ?: return rebuild()
+        if (System.currentTimeMillis() - c.first >= ttlMs && refreshing.compareAndSet(false, true))
+            Thread { try { rebuild() } finally { refreshing.set(false) } }.apply { isDaemon = true }.start()
+        return c.second
+    }
+    @Synchronized private fun rebuild(): Home = store.home().also { cached = System.currentTimeMillis() to it }
     fun clear() { cached = null }
 }
 

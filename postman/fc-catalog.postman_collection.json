@@ -36,7 +36,8 @@
           "script": {
             "exec": [
               "pm.test('200', () => pm.response.to.have.status(200));",
-              "pm.test('rails with titles', () => { const h = pm.response.json(); pm.expect(h.rails.length).to.be.above(0); pm.expect(h.rails[0].titles[0]).to.have.keys(['id','name','synopsis','year','durationSec','accent','stream','artwork']); });"
+              "pm.test('rails with titles', () => { const h = pm.response.json(); pm.expect(h.rails.length).to.be.above(0); pm.expect(h.rails[0].titles[0]).to.have.keys(['id','name','synopsis','year','durationSec','accent','stream','artwork']); });",
+              "pm.test('cacheable, never past the next release', () => pm.expect(pm.response.headers.get('Cache-Control')).to.match(/^max-age=\\d+$/));"
             ]
           }
         }
@@ -348,6 +349,183 @@
           "script": {
             "exec": [
               "pm.test('400', () => pm.response.to.have.status(400));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "unknown series is 404",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base}}/v1/series/no-such-series",
+          "host": [
+            "{{base}}"
+          ],
+          "path": [
+            "v1",
+            "series",
+            "no-such-series"
+          ]
+        },
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('404', () => pm.response.to.have.status(404));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "an episode of an unknown series is 400",
+      "request": {
+        "method": "PUT",
+        "url": {
+          "raw": "{{base}}/admin/v1/titles/newman-ep",
+          "host": [
+            "{{base}}"
+          ],
+          "path": [
+            "admin",
+            "v1",
+            "titles",
+            "newman-ep"
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{adminToken}}",
+              "type": "string"
+            }
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\"id\": \"newman-ep\", \"name\": \"Newman episode\", \"synopsis\": \"x\", \"year\": 2026, \"durationSec\": 30, \"accent\": \"#123456\", \"type\": \"episode\", \"seriesId\": \"no-such-series\", \"season\": 1, \"episode\": 1, \"stream\": {\"url\": \"https://cdn.test/e.mpd\", \"format\": \"dash\"}}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('400', () => pm.response.to.have.status(400));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "a movie without a stream is 400",
+      "request": {
+        "method": "PUT",
+        "url": {
+          "raw": "{{base}}/admin/v1/titles/newman-nostream",
+          "host": [
+            "{{base}}"
+          ],
+          "path": [
+            "admin",
+            "v1",
+            "titles",
+            "newman-nostream"
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{adminToken}}",
+              "type": "string"
+            }
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\"id\": \"newman-nostream\", \"name\": \"x\", \"synopsis\": \"x\", \"year\": 2026, \"durationSec\": 30, \"accent\": \"#123456\", \"type\": \"movie\"}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('400', () => pm.response.to.have.status(400));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "admin query: types and series filters",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base}}/admin/v1/titles?type=movie,series&sort=episode&limit=5",
+          "host": [
+            "{{base}}"
+          ],
+          "path": [
+            "admin",
+            "v1",
+            "titles"
+          ],
+          "query": [
+            {
+              "key": "type",
+              "value": "movie,series"
+            },
+            {
+              "key": "sort",
+              "value": "episode"
+            },
+            {
+              "key": "limit",
+              "value": "5"
+            }
+          ]
+        },
+        "header": [],
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{adminToken}}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('200', () => pm.response.to.have.status(200));",
+              "pm.test('no episodes', () => pm.response.json().items.forEach(r => pm.expect(r.title.type || 'movie').to.not.eql('episode')));"
             ]
           }
         }

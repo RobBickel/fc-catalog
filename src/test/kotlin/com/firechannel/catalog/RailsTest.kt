@@ -20,7 +20,7 @@ abstract class RailsContract {
     private fun seeded(): CatalogStore {
         val s = store()
         listOf(t("alien", 1979, listOf("Sci-Fi", "Horror")), t("blade", 1982, listOf("Sci-Fi")), t("dune", 2021, listOf("Sci-Fi")),
-            t("fargo", 1996, listOf("Crime", "Drama"), "series"), t("heat", 1995, listOf("Crime")), t("draft", 2024, listOf("Sci-Fi")))
+            t("fargo", 1996, listOf("Crime", "Drama"), "short"), t("heat", 1995, listOf("Crime")), t("draft", 2024, listOf("Sci-Fi")))
             .forEach { s.upsert(it, "test") }
         for (id in listOf("alien", "blade", "dune", "fargo", "heat")) for (st in listOf(Status.PROCESSING, Status.IN_REVIEW, Status.APPROVED, Status.PUBLISHED)) s.transition(id, st, "test", null)
         s.replaceMetrics(listOf(MetricRow("blade", 900, 900, 0.8, 0.2), MetricRow("alien", 500, 500, 0.7, 0.6), MetricRow("dune", 50, 50, 0.9, 0.4), MetricRow("heat", 10, 10)))
@@ -39,7 +39,7 @@ abstract class RailsContract {
     @Test fun `genres match any of the list, types and years narrow it`() {
         val s = seeded()
         assertEquals(setOf("alien", "fargo", "heat"), ids(s.resolve(RailDef("x", "X", "collection", RailRule(genres = listOf("Horror", "Crime")), ranking = "newest"))).toSet())
-        assertEquals(listOf("fargo"), ids(s.resolve(RailDef("x", "X", "collection", RailRule(genres = listOf("Crime"), types = listOf("series")), ranking = "newest"))))
+        assertEquals(listOf("fargo"), ids(s.resolve(RailDef("x", "X", "collection", RailRule(genres = listOf("Crime"), types = listOf("short")), ranking = "newest"))))
         assertEquals(listOf("blade", "alien"), ids(s.resolve(RailDef("x", "X", "collection", RailRule(genres = listOf("Sci-Fi"), yearFrom = 1970, yearTo = 1989), ranking = "newest"))))
     }
 

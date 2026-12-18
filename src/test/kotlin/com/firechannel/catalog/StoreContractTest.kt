@@ -92,7 +92,7 @@ abstract class QueryContract {
         val s = seeded()
         assertEquals(listOf("e"), s.query(TitleQuery(status = listOf(Status.RECEIVED))).items.map { it.title.id })
         assertEquals(listOf("a", "b", "d"), s.query(TitleQuery(genre = "Sci-Fi", sort = "name")).items.map { it.title.id })
-        assertEquals(listOf("f"), s.query(TitleQuery(genre = "Drama", type = "series")).items.map { it.title.id })
+        assertEquals(listOf("f"), s.query(TitleQuery(genre = "Drama", types = listOf("series"))).items.map { it.title.id })
         assertEquals(listOf("c", "f"), s.query(TitleQuery(genre = "Drama", status = listOf(Status.PUBLISHED), sort = "name")).items.map { it.title.id })
     }
 

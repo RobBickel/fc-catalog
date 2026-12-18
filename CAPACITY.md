@@ -10,6 +10,9 @@ Numbers behind any "at scale" claim (CLAUDE.md §6). Measured, never estimated.
 
 | 2026-12-17 | Same 1M-title database, **23 rail definitions** (20 genre collections with mixed rankings, new releases, trending, an editorial rail with a pin) | `GET /v1/home` and `POST /admin/v1/rails/preview` | home cold 254 ms (884 tiles), cached 4.8 ms (stale-while-revalidate, so viewers never wait on a rebuild) · preview: 90s Crime newest 34 ms, Sci-Fi trending 66 ms, Drama most-completed 152 ms (the 10,000-match count dominates) |
 
+| 2026-12-17 | Same 1M-title database with **series** (`scripts/synthetic-series.sql`): 16,468 live series, 166,667 episodes, 8,330 scheduled over 30 days, one show with 2,000 episodes in 10 seasons | read API and admin | home cold 297 ms (release checks added ~40 ms), first request after start 694 ms · series page (1,848 released episodes) 6.6 ms · season of 185 episodes 9.4 ms · episode lookup 5 ms · admin: a series' episodes in order 8.5 ms · re-deriving release state for 1,000 series at once (a mass premiere) 574 ms |
+| 2026-12-17 | Period rail (upper year bound, ranked newest) | `POST /admin/v1/rails/preview` | 1,568 ms when ranked by a series' latest-episode year (scanned 407k index rows), 29 ms ranked by each title's own year (V7 index) |
+
 Rails first resolved cold in 3.8 s: every rail also counted its matches, and "newest"/"most completed" had no index in their
 sort order. V5 adds partial indexes per ranking on published titles; the home screen skips counts.
 

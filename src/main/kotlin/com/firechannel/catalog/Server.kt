@@ -12,6 +12,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.security.MessageDigest
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
 
 @Serializable data class TransitionRequest(val to: String, val reason: String? = null)
 @Serializable data class Problem(val type: String, val title: String, val status: Int, val detail: String? = null)
@@ -27,25 +30,64 @@ private fun constantTimeEquals(a: String, b: String) = MessageDigest.isEqual(a.t
  * assetsDir: catalog-relative artwork (and in dev, packaged media) served under /v1/; production puts a CDN in front.
  */
 /**
- * The resolved home screen is the same for every viewer (non-personal), so it's cached. When it expires, viewers keep
- * getting the previous one while a single background refresh runs (no viewer waits on a rebuild). An admin write clears
- * it, so a takedown is gone from the very next request.
+ * Scheduled releases and window ends (architecture §6.1c). Nothing is written when an episode's time comes, so every
+ * read checks whether a boundary has passed; when one has, derived release state is refreshed and caches are dropped.
  */
-class HomeCache(private val store: CatalogStore, private val ttlMs: Long = 30_000) {
+class Releases(private val store: CatalogStore, private val clock: Clock, private val recheck: Duration = Duration.ofSeconds(30)) {
+    @Volatile private var next: Instant? = null
+    @Volatile private var checkedAt: Instant? = null
+    /**
+     * True if a boundary passed (or the schedule changed) since the last call. The schedule is re-read at least every
+     * [recheck], so a release scheduled through another instance is picked up (two indexed lookups).
+     */
+    fun check(): Boolean {
+        if (current()) return false
+        synchronized(this) {
+            if (current()) return false
+            val passed = next.let { it != null && !clock.instant().isBefore(it) } || checkedAt == null
+            if (passed) store.refreshReleases()
+            next = store.nextBoundary(); checkedAt = clock.instant()
+            return passed
+        }
+    }
+    private fun current(): Boolean {
+        val at = checkedAt ?: return false
+        val now = clock.instant()
+        return now.isBefore(at.plus(recheck)) && next.let { it == null || now.isBefore(it) }
+    }
+    /** An admin write may have changed the schedule. */
+    fun changed() { checkedAt = null }
+    /** Seconds a response may be cached: at most [cap], and never past the next release. */
+    fun maxAge(cap: Long = 30): Long = next?.let { Duration.between(clock.instant(), it).seconds.coerceIn(1, cap) } ?: cap
+}
+
+/**
+ * The resolved home screen is the same for every viewer (non-personal), so it's cached. When it expires, viewers keep
+ * getting the previous one while a single background refresh runs (no viewer waits on a rebuild). An admin write or a
+ * release clears it, so a takedown is gone from the very next request and a new episode is there on time.
+ */
+class HomeCache(private val store: CatalogStore, private val clock: Clock, private val ttlMs: Long = 30_000) {
     @Volatile private var cached: Pair<Long, Home>? = null
     private val refreshing = java.util.concurrent.atomic.AtomicBoolean(false)
     fun get(): Home {
         val c = cached ?: return rebuild()
-        if (System.currentTimeMillis() - c.first >= ttlMs && refreshing.compareAndSet(false, true))
+        if (clock.millis() - c.first >= ttlMs && refreshing.compareAndSet(false, true))
             Thread { try { rebuild() } finally { refreshing.set(false) } }.apply { isDaemon = true }.start()
         return c.second
     }
-    @Synchronized private fun rebuild(): Home = store.home().also { cached = System.currentTimeMillis() to it }
+    @Synchronized private fun rebuild(): Home = store.home().also { cached = clock.millis() to it }
     fun clear() { cached = null }
 }
 
-fun Application.module(store: CatalogStore, adminToken: String, assetsDir: File? = null) {
-    val home = HomeCache(store)
+fun Application.module(store: CatalogStore, adminToken: String, assetsDir: File? = null, clock: Clock = Clock.systemUTC()) {
+    val home = HomeCache(store, clock)
+    val releases = Releases(store, clock)
+    /** Read API: catch up with any release that has passed, then say how long the answer may be cached. */
+    fun ApplicationCall.fresh() {
+        if (releases.check()) home.clear()
+        response.headers.append(HttpHeaders.CacheControl, "max-age=${releases.maxAge()}")
+    }
+    fun changed() { home.clear(); releases.changed() }
     // Defaults are sent (a rail's kind and ranking default to editorial; clients must see them); nulls are left out.
     install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }) }
 
@@ -58,11 +100,19 @@ fun Application.module(store: CatalogStore, adminToken: String, assetsDir: File?
     routing {
         get("/health") { call.respondText("""{"status":"ok"}""", ContentType.Application.Json) }
 
-        get("/v1/home") { call.respond(home.get()) }
+        get("/v1/home") { call.fresh(); call.respond(home.get()) }
         get("/v1/titles/{id}") {
-            val rec = store.get(call.parameters["id"]!!)?.takeIf { it.status == Status.PUBLISHED }
-                ?: return@get call.problem(HttpStatusCode.NotFound, "not_found")
-            call.respond(rec.title)
+            call.fresh()
+            call.respond(store.live(call.parameters["id"]!!) ?: return@get call.problem(HttpStatusCode.NotFound, "not_found"))
+        }
+        get("/v1/series/{id}") {
+            call.fresh()
+            call.respond(store.seriesPage(call.parameters["id"]!!) ?: return@get call.problem(HttpStatusCode.NotFound, "not_found"))
+        }
+        get("/v1/series/{id}/seasons/{season}") {
+            call.fresh()
+            val n = call.parameters["season"]!!.toIntOrNull() ?: return@get call.problem(HttpStatusCode.BadRequest, "bad_request", "season is a number")
+            call.respond(store.season(call.parameters["id"]!!, n) ?: return@get call.problem(HttpStatusCode.NotFound, "not_found"))
         }
         if (assetsDir != null) staticFiles("/v1", assetsDir) { exclude { it.name.endsWith(".json") } }
 
@@ -74,7 +124,8 @@ fun Application.module(store: CatalogStore, adminToken: String, assetsDir: File?
                 if (sort !in SORTS) return@get call.problem(HttpStatusCode.BadRequest, "bad_request", "sort must be one of $SORTS")
                 val status = p["status"]?.split(',')?.filter { it.isNotBlank() }?.map { Status.parse(it) ?: return@get call.problem(HttpStatusCode.BadRequest, "bad_request", "unknown status $it") }
                 val limit = (p["limit"]?.toIntOrNull() ?: 50).coerceIn(1, 200)
-                call.respond(store.query(TitleQuery(p["q"], status, p["genre"], p["type"], sort, limit, p["cursor"])))
+                val types = p["type"]?.split(',')?.filter { it.isNotBlank() }
+                call.respond(store.query(TitleQuery(p["q"], status, p["genre"], types, sort, limit, p["cursor"], p["seriesId"])))
             }
             get("/facets") { if (call.isAdmin()) call.respond(store.facets()) }
             get("/titles/{id}") {
@@ -85,7 +136,11 @@ fun Application.module(store: CatalogStore, adminToken: String, assetsDir: File?
                 if (!call.isAdmin()) return@put
                 val t = runCatching { call.receive<Title>() }.getOrNull() ?: return@put call.problem(HttpStatusCode.BadRequest, "bad_request")
                 if (t.id != call.parameters["id"]) return@put call.problem(HttpStatusCode.BadRequest, "bad_request", "id in path and body differ")
-                call.respond(store.upsert(t, source = "admin")).also { home.clear() }
+                t.problems().takeIf { it.isNotEmpty() }?.let { return@put call.problem(HttpStatusCode.BadRequest, "invalid_title", it.joinToString("; ")) }
+                val rec = try { store.upsert(t, source = "admin") }
+                    catch (e: InvalidTitle) { return@put call.problem(HttpStatusCode.BadRequest, "invalid_title", e.message) }
+                    catch (e: DuplicateEpisode) { return@put call.problem(HttpStatusCode.Conflict, "duplicate_episode", e.message) }
+                changed(); call.respond(rec)
             }
             post("/titles/{id}/transitions") {
                 if (!call.isAdmin()) return@post
@@ -93,7 +148,7 @@ fun Application.module(store: CatalogStore, adminToken: String, assetsDir: File?
                 val req = runCatching { call.receive<TransitionRequest>() }.getOrNull()
                 val to = req?.let { Status.parse(it.to) } ?: return@post call.problem(HttpStatusCode.BadRequest, "bad_request", "unknown status")
                 if (store.get(id) == null) return@post call.problem(HttpStatusCode.NotFound, "not_found")
-                try { call.respond(store.transition(id, to, actor = "admin", reason = req.reason)); home.clear() }
+                try { val rec = store.transition(id, to, actor = "admin", reason = req.reason); changed(); call.respond(rec) }
                 catch (e: IllegalTransition) { call.problem(HttpStatusCode.Conflict, "illegal_transition", e.message) }
             }
             get("/titles/{id}/history") { if (call.isAdmin()) call.respond(store.history(call.parameters["id"]!!)) }
@@ -104,7 +159,7 @@ fun Application.module(store: CatalogStore, adminToken: String, assetsDir: File?
                 val problems = rails.flatMap { r -> r.problems().map { "${r.id}: $it" } } +
                     rails.groupBy { it.id }.filterValues { it.size > 1 }.keys.map { "$it: duplicate id" }
                 if (problems.isNotEmpty()) return@put call.problem(HttpStatusCode.BadRequest, "invalid_rail", problems.joinToString("; "))
-                store.setRails(rails); home.clear(); call.respond(store.rails())
+                store.setRails(rails); changed(); call.respond(store.rails())
             }
             post("/rails/preview") {
                 if (!call.isAdmin()) return@post

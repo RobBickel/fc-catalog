@@ -227,6 +227,8 @@ class SeriesApiTest {
         val seasons = json(admin(HttpMethod.Get, "/admin/v1/series/fargo/seasons").bodyAsText()).jsonArray.single().jsonObject
         assertEquals(2, seasons["episodes"]!!.jsonPrimitive.int); assertEquals(1, seasons["scheduled"]!!.jsonPrimitive.int)
         assertEquals(HttpStatusCode.NotFound, admin(HttpMethod.Get, "/admin/v1/series/nope/seasons").status)
+        val rec = json(admin(HttpMethod.Get, "/admin/v1/titles/fargo").bodyAsText()).jsonObject
+        assertEquals(release.toString(), rec["title"]!!.jsonObject["series"]!!.jsonObject["nextReleaseAt"]!!.jsonPrimitive.content)
         val page = json(admin(HttpMethod.Get, "/admin/v1/titles?seriesId=fargo&season=1&sort=episode").bodyAsText()).jsonObject
         assertEquals(listOf(false, true), page["items"]!!.jsonArray.map { it.jsonObject["scheduled"]!!.jsonPrimitive.boolean })
     }

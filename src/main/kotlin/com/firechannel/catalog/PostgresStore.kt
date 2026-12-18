@@ -123,7 +123,8 @@ class PostgresStore(private val ds: DataSource, private val clock: Clock = Clock
     }
 
     private fun getIn(c: Connection, id: String): TitleRecord? =
-        c.prepareStatement("SELECT * FROM titles WHERE id = ?").use { st -> st.setString(1, id); st.executeQuery().use { if (it.next()) record(it) else null } }
+        c.prepareStatement("SELECT * FROM titles WHERE id = ?").use { st -> st.setString(1, id); st.executeQuery().use { rs ->
+            if (rs.next()) record(rs).let { it.copy(title = withSummary(rs, it.title)) } else null } }
 
     override fun get(id: String) = tx { getIn(it, id) }
 

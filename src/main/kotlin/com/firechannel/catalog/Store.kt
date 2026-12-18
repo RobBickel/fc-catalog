@@ -92,7 +92,7 @@ class MemoryStore(private val clock: Clock = Clock.systemUTC()) : CatalogStore {
         titles[t.id] = rec
         return withScheduled(rec)
     }
-    @Synchronized override fun get(id: String) = titles[id]?.let { withScheduled(it) }
+    @Synchronized override fun get(id: String) = titles[id]?.let { withScheduled(it) }?.let { it.copy(title = withSummary(it.title)) }
     @Synchronized override fun all() = titles.values.map { withScheduled(it) }
     @Synchronized override fun transition(id: String, to: Status, actor: String, reason: String?): TitleRecord {
         val rec = titles[id] ?: throw NoSuchElementException(id)

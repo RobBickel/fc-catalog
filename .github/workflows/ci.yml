@@ -1,0 +1,59 @@
+name: ci
+on:
+  pull_request: { branches: [main] }
+  push: { branches: [main] }
+  schedule: [{ cron: "0 7 * * *" }]   # nightly: longer load run
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      CATALOG_ENV: dev
+      CATALOG_SEED_FILE: ../fc-contracts/fixtures/home.json
+      CATALOG_ASSETS_DIR: ../fc-contracts/fixtures
+      CATALOG_DB_URL: jdbc:postgresql://localhost:5432/catalog
+      CATALOG_DB_USER: catalog
+      CATALOG_DB_PASSWORD: ci-only
+    services:
+      # The fat jar runs against real Postgres, so packaging problems (e.g. migrations missing from the jar) fail CI.
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_USER: catalog, POSTGRES_PASSWORD: ci-only, POSTGRES_DB: catalog }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U catalog" --health-interval 2s --health-timeout 2s --health-retries 30
+    defaults: { run: { working-directory: fc-catalog } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: fc-catalog }
+      - uses: actions/checkout@v4
+        with: { repository: "${{ github.repository_owner }}/fc-contracts", path: fc-contracts }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 22 }
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - name: 1. Compile
+        run: ./gradlew compileKotlin compileTestKotlin
+      - name: 2. Unit + integration (Ktor test host; Postgres via Testcontainers)
+        run: ./gradlew test buildFatJar
+      - name: Start server (fat jar, Postgres, seeded from fc-contracts)
+        run: |
+          java -jar build/libs/fc-catalog-all.jar > server.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf localhost:8097/health && break; sleep 1; done
+      - name: 3. Contract (Newman against openapi/catalog.yaml and catalog-admin.yaml)
+        run: npx --yes newman@6.2.1 run postman/fc-catalog.postman_collection.json --reporters cli,junit --reporter-junit-export reports/newman.xml
+      - name: 4. E2E
+        run: echo "No UI in this repo; client E2E runs in the app repos (fc-roku npm run e2e) against this service."
+      - uses: grafana/setup-k6-action@v1
+      - name: 5. Load smoke (correctness thresholds; latency thresholds once CI baselines exist)
+        if: github.event_name != 'schedule'
+        run: k6 run --summary-export reports/k6-smoke.json load/home.js
+      - name: 5. Nightly load (10 min)
+        if: github.event_name == 'schedule'
+        run: DURATION=10m k6 run --summary-export reports/k6-nightly.json load/home.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: reports, path: "fc-catalog/reports/\nfc-catalog/build/test-results/\nfc-catalog/server.log" }
+      - name: Open an issue on nightly failure
+        if: failure() && github.event_name == 'schedule'
+        run: gh issue create --title "Nightly load failed $(date -u +%F)" --body "See run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        env: { GH_TOKEN: "${{ github.token }}" }

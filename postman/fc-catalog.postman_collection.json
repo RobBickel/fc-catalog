@@ -1,0 +1,267 @@
+{
+  "info": {
+    "name": "fc-catalog",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base",
+      "value": "http://localhost:8097"
+    },
+    {
+      "key": "adminToken",
+      "value": "dev-only-admin-token-change-me-0123456789"
+    }
+  ],
+  "item": [
+    {
+      "name": "home is the seeded catalog",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base}}/v1/home",
+          "host": [
+            "{{base}}"
+          ],
+          "path": [
+            "v1",
+            "home"
+          ]
+        },
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('200', () => pm.response.to.have.status(200));",
+              "pm.test('rails with titles', () => { const h = pm.response.json(); pm.expect(h.rails.length).to.be.above(0); pm.expect(h.rails[0].titles[0]).to.have.keys(['id','name','synopsis','year','durationSec','accent','stream','artwork']); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "unknown title is 404",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base}}/v1/titles/no-such-title",
+          "host": [
+            "{{base}}"
+          ],
+          "path": [
+            "v1",
+            "titles",
+            "no-such-title"
+          ]
+        },
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('404', () => pm.response.to.have.status(404));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "admin needs a token",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base}}/admin/v1/titles",
+          "host": [
+            "{{base}}"
+          ],
+          "path": [
+            "admin",
+            "v1",
+            "titles"
+          ]
+        },
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('401', () => pm.response.to.have.status(401));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "create a title (received)",
+      "request": {
+        "method": "PUT",
+        "url": {
+          "raw": "{{base}}/admin/v1/titles/newman-test",
+          "host": [
+            "{{base}}"
+          ],
+          "path": [
+            "admin",
+            "v1",
+            "titles",
+            "newman-test"
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{adminToken}}",
+              "type": "string"
+            }
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\"id\": \"newman-test\", \"name\": \"Newman test\", \"synopsis\": \"Contract test title.\", \"year\": 2026, \"durationSec\": 30, \"accent\": \"#123456\", \"stream\": {\"url\": \"https://cdn.test/n.mpd\", \"format\": \"dash\"}}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('200 received', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('received'); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "unpublished title is not served",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base}}/v1/titles/newman-test",
+          "host": [
+            "{{base}}"
+          ],
+          "path": [
+            "v1",
+            "titles",
+            "newman-test"
+          ]
+        },
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('404', () => pm.response.to.have.status(404));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "illegal transition is 409",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "{{base}}/admin/v1/titles/newman-test/transitions",
+          "host": [
+            "{{base}}"
+          ],
+          "path": [
+            "admin",
+            "v1",
+            "titles",
+            "newman-test",
+            "transitions"
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{adminToken}}",
+              "type": "string"
+            }
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\"to\":\"published\"}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('409', () => pm.response.to.have.status(409));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "history starts at received",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base}}/admin/v1/titles/newman-test/history",
+          "host": [
+            "{{base}}"
+          ],
+          "path": [
+            "admin",
+            "v1",
+            "titles",
+            "newman-test",
+            "history"
+          ]
+        },
+        "header": [],
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{adminToken}}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('history', () => { pm.response.to.have.status(200); pm.expect(pm.response.json()[0].to).to.eql('received'); });"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

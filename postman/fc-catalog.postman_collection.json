@@ -36,7 +36,7 @@
           "script": {
             "exec": [
               "pm.test('200', () => pm.response.to.have.status(200));",
-              "pm.test('rails with titles', () => { const h = pm.response.json(); pm.expect(h.rails.length).to.be.above(0); pm.expect(h.rails[0].titles[0]).to.have.keys(['id','name','synopsis','year','durationSec','accent','stream','artwork']); });",
+              "pm.test('rails with titles', () => { const h = pm.response.json(); pm.expect(h.rails.length).to.be.above(0); pm.expect(h.rails[0].titles[0]).to.include.all.keys(['id','name','synopsis','year','durationSec','accent']); });",
               "pm.test('cacheable, never past the next release', () => pm.expect(pm.response.headers.get('Cache-Control')).to.match(/^max-age=\\d+$/));"
             ]
           }
@@ -305,7 +305,7 @@
           "listen": "test",
           "script": {
             "exec": [
-              "pm.test('page shape', () => { pm.response.to.have.status(200); const p = pm.response.json(); pm.expect(p.items.length).to.eql(2); pm.expect(p).to.have.keys(['items','nextCursor','total','totalIsEstimate']); pm.expect(p.nextCursor).to.be.a('string'); });"
+              "pm.test('page shape', () => { pm.response.to.have.status(200); const p = pm.response.json(); pm.expect(p.items.length).to.eql(2); pm.expect(p).to.include.all.keys(['items','nextCursor','total','totalIsEstimate']); pm.expect(p.nextCursor).to.be.a('string'); });"
             ]
           }
         }

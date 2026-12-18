@@ -13,8 +13,10 @@ interface CatalogStore {
     /** Applies a workflow transition and records it; throws IllegalTransition if the workflow forbids it. */
     fun transition(id: String, to: Status, actor: String, reason: String?): TitleRecord
     fun history(id: String): List<Transition>
-    fun rails(): List<Rail>
-    fun setRails(rails: List<Rail>)
+    fun rails(): List<RailDef>
+    fun setRails(rails: List<RailDef>)
+    /** Resolves a rail definition: published titles only, ranked, pinned, limited. */
+    fun resolve(def: RailDef, countCap: Int = 10_000): Resolved
 
     /** Server-side search/filter/sort with keyset paging. Totals are exact up to countCap, then flagged as estimates. */
     fun query(q: TitleQuery, countCap: Int = 10_000): TitlePage
@@ -39,16 +41,22 @@ object Cursor {
     }.getOrNull()
 }
 
-/** The home screen: rails in order, each with only its published titles; empty rails left out. */
-fun CatalogStore.home(): Home {
-    val published = all().filter { it.status == Status.PUBLISHED }.associateBy { it.title.id }
-    return Home(rails().map { r -> HomeRail(r.id, r.name, r.titleIds.mapNotNull { published[it]?.title }) }.filter { it.titles.isNotEmpty() })
+/** The home screen: enabled rails in order, each resolved; empty rails left out. */
+fun CatalogStore.home(): Home =
+    Home(rails().filter { it.enabled }.map { r -> HomeRail(r.id, r.name, resolve(r).titles.map { it.title }) }.filter { it.titles.isNotEmpty() })
+
+/** Pins go to their positions (1-based) after ranking; a pinned title isn't repeated elsewhere. */
+fun applyPins(ranked: List<TitleRow>, pins: List<Pin>, pinned: Map<String, TitleRow>, limit: Int): List<TitleRow> {
+    val valid = pins.filter { it.titleId in pinned }.sortedBy { it.position }
+    val out = ranked.filter { r -> valid.none { it.titleId == r.title.id } }.toMutableList()
+    for (p in valid) out.add((p.position - 1).coerceAtMost(out.size), pinned.getValue(p.titleId))
+    return out.take(limit)
 }
 
 class MemoryStore(private val clock: Clock = Clock.systemUTC()) : CatalogStore {
     private val titles = LinkedHashMap<String, TitleRecord>()
     private val log = mutableListOf<Transition>()
-    private var railList = listOf<Rail>()
+    private var railList = listOf<RailDef>()
     private fun now() = clock.instant().toString()
 
     @Synchronized override fun upsert(title: Title, source: String): TitleRecord {
@@ -68,7 +76,27 @@ class MemoryStore(private val clock: Clock = Clock.systemUTC()) : CatalogStore {
     }
     @Synchronized override fun history(id: String) = log.filter { it.titleId == id }
     @Synchronized override fun rails() = railList
-    @Synchronized override fun setRails(rails: List<Rail>) { railList = rails }
+    @Synchronized override fun setRails(rails: List<RailDef>) { railList = rails }
+
+    @Synchronized override fun resolve(def: RailDef, countCap: Int): Resolved {
+        val live = titles.values.filter { it.status == Status.PUBLISHED }.map { row(it) }
+        val rule = def.rule
+        val candidates = if (def.kind == "editorial") def.titleIds.mapNotNull { id -> live.firstOrNull { it.title.id == id } }
+            else live.filter { r ->
+                val t = r.title
+                (rule == null || ((rule.genres.isEmpty() || t.genres.any { it in rule.genres }) && (rule.types.isEmpty() || (t.type ?: "movie") in rule.types) &&
+                    (rule.yearFrom == null || t.year >= rule.yearFrom) && (rule.yearTo == null || t.year <= rule.yearTo)))
+            }
+        val views = compareByDescending<TitleRow> { it.metrics?.views30d ?: 0 }
+        val ranked = when (def.ranking) {
+            "editorial" -> candidates
+            "newest" -> candidates.sortedWith(compareByDescending<TitleRow> { it.title.year }.thenByDescending { it.updatedAt }.thenBy { it.title.id })
+            "most_completed" -> candidates.sortedWith(compareByDescending<TitleRow> { it.metrics?.completion ?: -1.0 }.then(views).thenBy { it.title.id })
+            else -> candidates.sortedWith(views.thenBy { it.title.id })
+        }
+        val pinned = def.pins.mapNotNull { p -> live.firstOrNull { it.title.id == p.titleId } }.associateBy { it.title.id }
+        return Resolved(applyPins(ranked, def.pins, pinned, def.limit), minOf(candidates.size, countCap), candidates.size > countCap)
+    }
 
     private var metrics = mapOf<String, Pair<MetricRow, String>>()
     @Synchronized override fun replaceMetrics(rows: List<MetricRow>) { metrics = rows.filter { it.titleId in titles }.associate { it.titleId to (it to now()) } }

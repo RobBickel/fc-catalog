@@ -39,10 +39,10 @@ abstract class StoreContract {
 
     @Test fun `rails keep their order and their titles' order`() {
         val s = store()
-        s.setRails(listOf(Rail("b", "B", listOf("2", "1")), Rail("a", "A", listOf("3"))))
+        s.setRails(listOf(RailDef("b", "B", titleIds = listOf("2", "1")), RailDef("a", "A", titleIds = listOf("3"))))
         assertEquals(listOf("b", "a"), s.rails().map { it.id })
         assertEquals(listOf("2", "1"), s.rails().first().titleIds)
-        s.setRails(listOf(Rail("a", "A", emptyList())))
+        s.setRails(listOf(RailDef("a", "A")))
         assertEquals(listOf("a"), s.rails().map { it.id })
     }
 }
@@ -51,6 +51,8 @@ class MemoryStoreTest : StoreContract() { override fun store() = MemoryStore() }
 
 /** Integration: real Postgres in Docker (Testcontainers), migrations applied by connect(). */
 class PostgresStoreTest : StoreContract() {
+    private val opened = mutableListOf<PostgresStore>()
+    @kotlin.test.AfterTest fun closeStores() { opened.forEach { it.close() }; opened.clear() }
     companion object {
         val pg = PostgreSQLContainer("postgres:17-alpine").also { it.start() }
         private var n = 0
@@ -59,7 +61,7 @@ class PostgresStoreTest : StoreContract() {
         // A fresh database per test, so tests don't see each other's rows.
         val db = "t${n++}"
         java.sql.DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { it.createStatement().execute("CREATE DATABASE $db") }
-        return PostgresStore.connect(pg.jdbcUrl.replaceAfterLast("/", db), pg.username, pg.password)
+        return PostgresStore.connect(pg.jdbcUrl.replaceAfterLast("/", db), pg.username, pg.password, poolSize = 2).also { opened += it }
     }
 }
 
@@ -151,11 +153,13 @@ abstract class QueryContract {
 
 class MemoryQueryTest : QueryContract() { override fun store() = MemoryStore() }
 class PostgresQueryTest : QueryContract() {
+    private val opened = mutableListOf<PostgresStore>()
+    @kotlin.test.AfterTest fun closeStores() { opened.forEach { it.close() }; opened.clear() }
     private var n = 0
     override fun store(): CatalogStore {
         val db = "q${System.nanoTime()}${n++}"
         val pg = PostgresStoreTest.pg
         java.sql.DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { it.createStatement().execute("CREATE DATABASE $db") }
-        return PostgresStore.connect(pg.jdbcUrl.replaceAfterLast("/", db), pg.username, pg.password)
+        return PostgresStore.connect(pg.jdbcUrl.replaceAfterLast("/", db), pg.username, pg.password, poolSize = 2).also { opened += it }
     }
 }

@@ -10,17 +10,19 @@ import java.time.Clock
 import javax.sql.DataSource
 
 /** Postgres-backed catalog. Migrations (src/main/resources/db/migration) run on connect. */
-class PostgresStore(private val ds: DataSource, private val clock: Clock = Clock.systemUTC()) : CatalogStore {
+class PostgresStore(private val ds: DataSource, private val clock: Clock = Clock.systemUTC()) : CatalogStore, AutoCloseable {
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private fun now() = Timestamp.from(clock.instant())
 
     companion object {
-        fun connect(url: String, user: String, password: String): PostgresStore {
-            val ds = HikariDataSource(HikariConfig().apply { jdbcUrl = url; username = user; this.password = password; maximumPoolSize = 8 })
+        fun connect(url: String, user: String, password: String, poolSize: Int = 8): PostgresStore {
+            val ds = HikariDataSource(HikariConfig().apply { jdbcUrl = url; username = user; this.password = password; maximumPoolSize = poolSize; minimumIdle = 1 })
             Flyway.configure().dataSource(ds).load().migrate()
             return PostgresStore(ds)
         }
     }
+
+    override fun close() { (ds as? HikariDataSource)?.close() }
 
     private fun <T> tx(block: (Connection) -> T): T = ds.connection.use { c ->
         c.autoCommit = false
@@ -89,10 +91,66 @@ class PostgresStore(private val ds: DataSource, private val clock: Clock = Clock
         }
     }
 
-    override fun rails(): List<Rail> = tx { c ->
-        c.prepareStatement("SELECT * FROM rails ORDER BY position").use { st -> st.executeQuery().use { rs -> buildList {
-            while (rs.next()) add(Rail(rs.getString("id"), rs.getString("name"), (rs.getArray("title_ids").array as Array<*>).map { it as String }))
+    override fun rails(): List<RailDef> = tx { c ->
+        c.prepareStatement("SELECT def FROM rails ORDER BY position").use { st -> st.executeQuery().use { rs -> buildList {
+            while (rs.next()) add(json.decodeFromString(RailDef.serializer(), rs.getString(1)))
         } } }
+    }
+
+    override fun setRails(rails: List<RailDef>) = tx { c ->
+        c.prepareStatement("DELETE FROM rails").use { it.executeUpdate() }
+        c.prepareStatement("INSERT INTO rails (id, name, position, def) VALUES (?, ?, ?, ?::jsonb)").use { st ->
+            rails.forEachIndexed { i, r ->
+                st.setString(1, r.id); st.setString(2, r.name); st.setInt(3, i); st.setString(4, json.encodeToString(RailDef.serializer(), r)); st.addBatch()
+            }
+            st.executeBatch()
+        }
+        Unit
+    }
+
+    private fun titleRow(rs: java.sql.ResultSet): TitleRow {
+        val rec = record(rs)
+        val m = rs.getTimestamp("m_updated_at")?.let { at ->
+            MetricRow(rec.title.id, rs.getInt("m_views30d"), rs.getInt("m_sessions"), rs.getObject("m_hook") as Double?, rs.getObject("m_completion") as Double?,
+                rs.getObject("m_avg_watched") as Double?, rs.getObject("m_problem_rate") as Double?)
+                .toMetrics(rec.title.durationSec, at.toInstant().toString())
+        }
+        return TitleRow(rec.title, rec.status, rec.source, rec.updatedAt, m)
+    }
+
+    override fun resolve(def: RailDef, countCap: Int): Resolved = tx { c ->
+        val where = mutableListOf("t.status = 'published'"); val binds = mutableListOf<(java.sql.PreparedStatement, Int) -> Unit>()
+        val rule = def.rule
+        if (def.kind == "editorial") {
+            where += "t.id = ANY(?)"; binds += { st, i -> st.setArray(i, c.createArrayOf("text", def.titleIds.toTypedArray())) }
+        } else if (rule != null) {
+            if (rule.genres.isNotEmpty()) { where += "t.genres && ?"; binds += { st, i -> st.setArray(i, c.createArrayOf("text", rule.genres.toTypedArray())) } }
+            if (rule.types.isNotEmpty()) { where += "t.type = ANY(?)"; binds += { st, i -> st.setArray(i, c.createArrayOf("text", rule.types.toTypedArray())) } }
+            rule.yearFrom?.let { y -> where += "t.year >= ?"; binds += { st, i -> st.setInt(i, y) } }
+            rule.yearTo?.let { y -> where += "t.year <= ?"; binds += { st, i -> st.setInt(i, y) } }
+        }
+        val order = when (def.ranking) {
+            "editorial" -> "array_position(?::text[], t.id)"
+            "newest" -> "t.year DESC, t.updated_at DESC, t.id"
+            "most_completed" -> "COALESCE(t.m_completion, -1) DESC, t.m_views30d DESC, t.id"
+            else -> "t.m_views30d DESC, t.id"
+        }
+        val whereSql = where.joinToString(" AND ")
+        fun bindWhere(st: java.sql.PreparedStatement): Int { var i = 1; for (b in binds) { b(st, i); i++ }; return i }
+        val ranked = c.prepareStatement("SELECT t.* FROM titles t WHERE $whereSql ORDER BY $order LIMIT ?").use { st ->
+            var i = bindWhere(st)
+            if (def.ranking == "editorial") { st.setArray(i, c.createArrayOf("text", def.titleIds.toTypedArray())); i++ }
+            st.setInt(i, def.limit + def.pins.size)
+            st.executeQuery().use { rs -> buildList { while (rs.next()) add(titleRow(rs)) } }
+        }
+        val count = c.prepareStatement("SELECT count(*) FROM (SELECT 1 FROM titles t WHERE $whereSql LIMIT ?) x").use { st ->
+            st.setInt(bindWhere(st), countCap + 1); st.executeQuery().use { it.next(); it.getInt(1) }
+        }
+        val pinned = if (def.pins.isEmpty()) emptyMap() else c.prepareStatement("SELECT t.* FROM titles t WHERE t.status = 'published' AND t.id = ANY(?)").use { st ->
+            st.setArray(1, c.createArrayOf("text", def.pins.map { it.titleId }.toTypedArray()))
+            st.executeQuery().use { rs -> buildMap { while (rs.next()) titleRow(rs).let { put(it.title.id, it) } } }
+        }
+        Resolved(applyPins(ranked, def.pins, pinned, def.limit), minOf(count, countCap), count > countCap)
     }
 
     // Sort expression, direction (true = descending) and how to bind a cursor value. Ties always break on id ascending.
@@ -188,15 +246,4 @@ class PostgresStore(private val ds: DataSource, private val clock: Clock = Clock
         Unit
     }
 
-    override fun setRails(rails: List<Rail>) = tx { c ->
-        c.prepareStatement("DELETE FROM rails").use { it.executeUpdate() }
-        c.prepareStatement("INSERT INTO rails (id, name, position, title_ids) VALUES (?, ?, ?, ?)").use { st ->
-            rails.forEachIndexed { i, r ->
-                st.setString(1, r.id); st.setString(2, r.name); st.setInt(3, i); st.setArray(4, c.createArrayOf("text", r.titleIds.toTypedArray()))
-                st.addBatch()
-            }
-            st.executeBatch()
-        }
-        Unit
-    }
 }

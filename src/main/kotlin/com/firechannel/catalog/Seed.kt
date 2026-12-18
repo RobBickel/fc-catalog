@@ -18,7 +18,7 @@ object Seed {
             for (s in listOf(Status.PROCESSING, Status.IN_REVIEW, Status.APPROVED, Status.PUBLISHED)) store.transition(t.id, s, "seed", null)
             added++
         }
-        if (store.rails().isEmpty()) store.setRails(home.rails.map { Rail(it.id, it.name, it.titles.map { t -> t.id }) })
+        if (store.rails().isEmpty()) store.setRails(home.rails.map { RailDef(it.id, it.name, titleIds = it.titles.map { t -> t.id }) })
         return added
     }
 }

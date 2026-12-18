@@ -15,8 +15,30 @@ import kotlinx.serialization.Serializable
 @Serializable data class HomeRail(val id: String, val name: String, val titles: List<Title>)
 @Serializable data class Home(val rails: List<HomeRail>)
 
-/** A rail as administered: an ordered list of title ids. Unpublished titles are skipped when serving. */
-@Serializable data class Rail(val id: String, val name: String, val titleIds: List<String>)
+/**
+ * A rail definition (architecture §6.1b, catalog-admin.yaml RailDefinition): a collection rule or editorial picks, a
+ * ranking, optional pins and a size. Resolved the same way for every viewer (non-personal for now).
+ */
+@Serializable data class RailRule(val genres: List<String> = emptyList(), val types: List<String> = emptyList(), val yearFrom: Int? = null, val yearTo: Int? = null)
+@Serializable data class Pin(val titleId: String, val position: Int)
+@Serializable data class RailDef(
+    val id: String, val name: String, val kind: String = "editorial", val rule: RailRule? = null, val titleIds: List<String> = emptyList(),
+    val ranking: String = "editorial", val pins: List<Pin> = emptyList(), val limit: Int = 40, val enabled: Boolean = true,
+) {
+    /** Why this definition can't be saved, or empty. */
+    fun problems(): List<String> = listOfNotNull(
+        "id must be lowercase letters, digits and dashes".takeIf { !Regex("^[a-z0-9-]+$").matches(id) },
+        "kind must be collection or editorial".takeIf { kind !in setOf("collection", "editorial") },
+        "ranking must be one of $RANKINGS".takeIf { ranking !in RANKINGS },
+        "editorial ranking needs an editorial rail (collections have no hand order)".takeIf { ranking == "editorial" && kind != "editorial" },
+        "a collection needs a rule (genres, types or years)".takeIf { kind == "collection" && (rule == null || (rule.genres.isEmpty() && rule.types.isEmpty() && rule.yearFrom == null && rule.yearTo == null)) },
+        "limit must be 1 to 100".takeIf { limit !in 1..100 },
+        "pin positions start at 1".takeIf { pins.any { it.position < 1 } },
+    )
+}
+val RANKINGS = setOf("trending", "newest", "most_completed", "editorial")
+data class Resolved(val titles: List<TitleRow>, val matching: Int, val matchingIsEstimate: Boolean)
+@Serializable data class RailPreview(val matching: Int, val matchingIsEstimate: Boolean, val titles: List<TitleRow>)
 
 @Serializable enum class Status {
     @SerialName("received") RECEIVED, @SerialName("processing") PROCESSING, @SerialName("failed") FAILED,

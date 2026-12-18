@@ -35,14 +35,14 @@ class CatalogApiTest {
     private fun publish(store: CatalogStore, t: Title, rail: String = "open-movies") {
         store.upsert(t, source = "test")
         for (s in listOf(Status.PROCESSING, Status.IN_REVIEW, Status.APPROVED, Status.PUBLISHED)) store.transition(t.id, s, "test", null)
-        store.setRails(listOf(Rail(rail, "Open Movies", (store.rails().firstOrNull { it.id == rail }?.titleIds ?: emptyList()) + t.id)))
+        store.setRails(listOf(RailDef(rail, "Open Movies", titleIds = (store.rails().firstOrNull { it.id == rail }?.titleIds ?: emptyList()) + t.id)))
     }
 
     @Test fun `home lists only published titles, rails in order`() = testApplication {
         val store = app()
         publish(store, SAMPLE)
         store.upsert(OTHER, source = "test") // received, not published
-        store.setRails(listOf(Rail("open-movies", "Open Movies", listOf("sintel", "bbb"))))
+        store.setRails(listOf(RailDef("open-movies", "Open Movies", titleIds = listOf("sintel", "bbb"))))
         val home = json(client.get("/v1/home").bodyAsText()).jsonObject
         val titles = home["rails"]!!.jsonArray.single().jsonObject["titles"]!!.jsonArray
         assertEquals(listOf("sintel"), titles.map { it.jsonObject["id"]!!.jsonPrimitive.content })
@@ -51,7 +51,7 @@ class CatalogApiTest {
     @Test fun `rails with nothing published are left out`() = testApplication {
         val store = app()
         store.upsert(OTHER, source = "test")
-        store.setRails(listOf(Rail("empty", "Empty", listOf("bbb"))))
+        store.setRails(listOf(RailDef("empty", "Empty", titleIds = listOf("bbb"))))
         assertEquals(0, json(client.get("/v1/home").bodyAsText()).jsonObject["rails"]!!.jsonArray.size)
     }
 

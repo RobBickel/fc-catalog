@@ -177,6 +177,27 @@ class PostgresSeriesTest : SeriesContract() {
     }
 }
 
+/** Release state stored in Postgres must catch up even when only the admin is reading (no viewer traffic). */
+class PostgresSeriesApiTest {
+    @Test fun `the admin sees a release that has passed without any viewer request`() = testApplication {
+        val clock = TestClock()
+        val db = "a${System.nanoTime()}"
+        val pg = PostgresStoreTest.pg
+        java.sql.DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { it.createStatement().execute("CREATE DATABASE $db") }
+        val store = PostgresStore.connect(pg.jdbcUrl.replaceAfterLast("/", db), pg.username, pg.password, poolSize = 2, clock = clock)
+        try {
+            application { module(store, adminToken = ADMIN, clock = clock) }
+            val first = clock.now.plus(Duration.ofMinutes(10)); val second = clock.now.plus(Duration.ofMinutes(20))
+            store.publish(series("fargo")); store.publish(episode("fargo", 1, 1))
+            store.publish(episode("fargo", 1, 2, availableFrom = first)); store.publish(episode("fargo", 1, 3, availableFrom = second))
+            clock.advance(Duration.ofMinutes(15)) // the first scheduled episode is out; nobody has watched
+            val summary = json(admin(HttpMethod.Get, "/admin/v1/titles/fargo").bodyAsText()).jsonObject["title"]!!.jsonObject["series"]!!.jsonObject
+            assertEquals(second.toString(), summary["nextReleaseAt"]!!.jsonPrimitive.content)
+            assertEquals(2, summary["episodeCount"]!!.jsonPrimitive.int)
+        } finally { store.close() }
+    }
+}
+
 class SeriesApiTest {
     private val clock = TestClock()
     private val release get() = clock.now.plus(Duration.ofSeconds(10))

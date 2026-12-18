@@ -88,6 +88,8 @@ fun Application.module(store: CatalogStore, adminToken: String, assetsDir: File?
         response.headers.append(HttpHeaders.CacheControl, "max-age=${releases.maxAge()}")
     }
     fun changed() { home.clear(); releases.changed() }
+    /** Admin reads catch up with passed releases too, so a channel nobody is watching still shows the right state. */
+    fun catchUp() { if (releases.check()) home.clear() }
     // Defaults are sent (a rail's kind and ranking default to editorial; clients must see them); nulls are left out.
     install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }) }
 
@@ -119,6 +121,7 @@ fun Application.module(store: CatalogStore, adminToken: String, assetsDir: File?
         route("/admin/v1") {
             get("/titles") {
                 if (!call.isAdmin()) return@get
+                catchUp()
                 val p = call.request.queryParameters
                 val sort = p["sort"] ?: "updated"
                 if (sort !in SORTS) return@get call.problem(HttpStatusCode.BadRequest, "bad_request", "sort must be one of $SORTS")
@@ -129,6 +132,7 @@ fun Application.module(store: CatalogStore, adminToken: String, assetsDir: File?
             }
             get("/series/{id}/seasons") {
                 if (!call.isAdmin()) return@get
+                catchUp()
                 val id = call.parameters["id"]!!
                 if (store.get(id)?.title?.kind != "series") return@get call.problem(HttpStatusCode.NotFound, "not_found")
                 call.respond(store.seasons(id))
@@ -136,6 +140,7 @@ fun Application.module(store: CatalogStore, adminToken: String, assetsDir: File?
             get("/facets") { if (call.isAdmin()) call.respond(store.facets()) }
             get("/titles/{id}") {
                 if (!call.isAdmin()) return@get
+                catchUp()
                 call.respond(store.get(call.parameters["id"]!!) ?: return@get call.problem(HttpStatusCode.NotFound, "not_found"))
             }
             put("/titles/{id}") {

@@ -247,6 +247,7 @@ class PostgresStore(private val ds: DataSource, private val clock: Clock = Clock
         if (q.genre != null) { where += "t.genres @> ARRAY[?]::text[]"; binds += { st, i -> st.setString(i, q.genre) } }
         if (!q.types.isNullOrEmpty()) { where += "t.type = ANY(?)"; binds += { st, i -> st.setArray(i, c.createArrayOf("text", q.types.toTypedArray())) } }
         if (q.seriesId != null) { where += "t.series_id = ?"; binds += { st, i -> st.setString(i, q.seriesId) } }
+        if (q.season != null) { where += "t.season = ?"; binds += { st, i -> st.setInt(i, q.season) } }
         val filters = where.toList(); val filterBinds = binds.toList()
         val cursor = q.cursor?.let { Cursor.decode(it, q.sort) }
         if (cursor != null) {
@@ -368,6 +369,16 @@ class PostgresStore(private val ds: DataSource, private val clock: Clock = Clock
             (SELECT min(available_until) FROM titles WHERE available_until > ? AND status = 'published'))""").use { st ->
             st.setTimestamp(1, now); st.setTimestamp(2, now)
             st.executeQuery().use { it.next(); it.getTimestamp(1)?.toInstant() }
+        }
+    }
+
+    override fun seasons(seriesId: String): List<AdminSeason> = tx { c ->
+        val now = ts(clock.instant())
+        c.prepareStatement("""SELECT t.season, count(*), count(*) FILTER (WHERE ${openSql("t")}),
+                count(*) FILTER (WHERE t.status = 'published' AND t.available_from > ?)
+            FROM titles t WHERE t.series_id = ? GROUP BY t.season ORDER BY t.season""").use { st ->
+            st.setTimestamp(1, now); st.setTimestamp(2, now); st.setTimestamp(3, now); st.setString(4, seriesId)
+            st.executeQuery().use { rs -> buildList { while (rs.next()) add(AdminSeason(rs.getInt(1), rs.getInt(2), rs.getInt(3), rs.getInt(4))) } }
         }
     }
 

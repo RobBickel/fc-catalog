@@ -125,7 +125,13 @@ fun Application.module(store: CatalogStore, adminToken: String, assetsDir: File?
                 val status = p["status"]?.split(',')?.filter { it.isNotBlank() }?.map { Status.parse(it) ?: return@get call.problem(HttpStatusCode.BadRequest, "bad_request", "unknown status $it") }
                 val limit = (p["limit"]?.toIntOrNull() ?: 50).coerceIn(1, 200)
                 val types = p["type"]?.split(',')?.filter { it.isNotBlank() }
-                call.respond(store.query(TitleQuery(p["q"], status, p["genre"], types, sort, limit, p["cursor"], p["seriesId"])))
+                call.respond(store.query(TitleQuery(p["q"], status, p["genre"], types, sort, limit, p["cursor"], p["seriesId"], p["season"]?.toIntOrNull())))
+            }
+            get("/series/{id}/seasons") {
+                if (!call.isAdmin()) return@get
+                val id = call.parameters["id"]!!
+                if (store.get(id)?.title?.kind != "series") return@get call.problem(HttpStatusCode.NotFound, "not_found")
+                call.respond(store.seasons(id))
             }
             get("/facets") { if (call.isAdmin()) call.respond(store.facets()) }
             get("/titles/{id}") {

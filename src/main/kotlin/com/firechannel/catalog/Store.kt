@@ -37,6 +37,8 @@ interface CatalogStore {
     fun season(seriesId: String, season: Int): Season?
     /** The next time a window opens or closes (a scheduled release or a licence end), if any. */
     fun nextBoundary(): Instant?
+    /** Admin: every season of a series with counts by release state; empty if it has no episodes or isn't a series. */
+    fun seasons(seriesId: String): List<AdminSeason>
     /** Brings derived release state (series summaries) up to the store's clock. Call when a boundary has passed. */
     fun refreshReleases()
 }
@@ -175,6 +177,7 @@ class MemoryStore(private val clock: Clock = Clock.systemUTC()) : CatalogStore {
             .filter { q.genre == null || q.genre in it.title.genres }
             .filter { q.types.isNullOrEmpty() || it.title.kind in q.types }
             .filter { q.seriesId == null || it.title.seriesId == q.seriesId }
+            .filter { q.season == null || it.title.season == q.season }
             .map { row(it) }.toList()
         val byId = compareBy<TitleRow> { it.title.id }
         val sorted = when (q.sort) {
@@ -214,6 +217,9 @@ class MemoryStore(private val clock: Clock = Clock.systemUTC()) : CatalogStore {
     @Synchronized override fun nextBoundary(): Instant? {
         val now = clock.instant()
         return titles.values.filter { it.status == Status.PUBLISHED }.flatMap { listOfNotNull(it.title.from, it.title.until) }.filter { it.isAfter(now) }.minOrNull()
+    }
+    @Synchronized override fun seasons(seriesId: String): List<AdminSeason> = episodesOf(seriesId).groupBy { it.title.season!! }.toSortedMap().map { (n, eps) ->
+        AdminSeason(n, eps.size, eps.count { open(it) }, eps.count { withScheduled(it).scheduled })
     }
     override fun refreshReleases() {} // computed on every read
 }

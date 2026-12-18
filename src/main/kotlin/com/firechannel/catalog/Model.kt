@@ -89,8 +89,10 @@ data class Resolved(val titles: List<TitleRow>, val matching: Int, val matchingI
 /** Admin query (catalog-admin.yaml GET /admin/v1/titles). Sorts: updated, name, year, views30d, hook, completion, episode. */
 data class TitleQuery(
     val q: String? = null, val status: List<Status>? = null, val genre: String? = null, val types: List<String>? = null,
-    val sort: String = "updated", val limit: Int = 50, val cursor: String? = null, val seriesId: String? = null,
+    val sort: String = "updated", val limit: Int = 50, val cursor: String? = null, val seriesId: String? = null, val season: Int? = null,
 )
+/** A season as the admin sees it: every episode, by release state (catalog-admin.yaml GET /admin/v1/series/{id}/seasons). */
+@Serializable data class AdminSeason(val season: Int, val episodes: Int, val released: Int, val scheduled: Int)
 val SORTS = setOf("updated", "name", "year", "views30d", "hook", "completion", "episode")
 
 /** A row of fc-qoe-ingest's per-title rollup (qoe-ingest.yaml GET /v1/metrics/titles). */

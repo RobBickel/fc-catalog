@@ -155,6 +155,14 @@ abstract class SeriesContract {
         assertEquals(listOf(false, false, true, false), eps.map { it.scheduled })
         assertEquals(setOf("heat", "fargo"), s.query(TitleQuery(types = listOf("movie", "series"))).items.map { it.title.id }.toSet())
     }
+
+    @Test fun `admin seasons count every episode by release state, and a season can be listed alone`() {
+        val s = seeded()
+        s.upsert(episode("fargo", 2, 2), "test") // received, not published
+        assertEquals(listOf(AdminSeason(1, 3, 2, 1), AdminSeason(2, 2, 1, 0)), s.seasons("fargo"))
+        assertEquals(listOf("fargo-s2e1", "fargo-s2e2"), s.query(TitleQuery(seriesId = "fargo", season = 2, sort = "episode")).items.map { it.title.id })
+        assertEquals(emptyList(), s.seasons("heat"))
+    }
 }
 
 class MemorySeriesTest : SeriesContract() { override fun store(clock: Clock) = MemoryStore(clock) }
@@ -212,6 +220,15 @@ class SeriesApiTest {
         clock.advance(Duration.ofSeconds(31))
         val maxAge = client.get("/v1/home").headers[HttpHeaders.CacheControl]!!.substringAfter("max-age=").toInt()
         assertTrue(maxAge <= 9, "max-age $maxAge must not pass the release")
+    }
+
+    @Test fun `admin seasons endpoint`() = testApplication {
+        seriesApp()
+        val seasons = json(admin(HttpMethod.Get, "/admin/v1/series/fargo/seasons").bodyAsText()).jsonArray.single().jsonObject
+        assertEquals(2, seasons["episodes"]!!.jsonPrimitive.int); assertEquals(1, seasons["scheduled"]!!.jsonPrimitive.int)
+        assertEquals(HttpStatusCode.NotFound, admin(HttpMethod.Get, "/admin/v1/series/nope/seasons").status)
+        val page = json(admin(HttpMethod.Get, "/admin/v1/titles?seriesId=fargo&season=1&sort=episode").bodyAsText()).jsonObject
+        assertEquals(listOf(false, true), page["items"]!!.jsonArray.map { it.jsonObject["scheduled"]!!.jsonPrimitive.boolean })
     }
 
     @Test fun `episode validation - unknown series is 400, a taken season and number is 409, a movie needs a stream`() = testApplication {

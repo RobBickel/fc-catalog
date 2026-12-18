@@ -119,3 +119,15 @@ class RailsApiTest {
         assertFalse(client.get("/v1/home").bodyAsText().contains("sintel"))
     }
 }
+
+class RailsWireTest {
+    @Test fun `rail definitions come back complete, defaults included`() = testApplication {
+        app()
+        admin(HttpMethod.Put, "/admin/v1/rails", """[{"id":"p","name":"P","titleIds":["x"]}]""")
+        val r = json(admin(HttpMethod.Get, "/admin/v1/rails").bodyAsText()).jsonArray.single().jsonObject
+        assertEquals("editorial", r["kind"]!!.jsonPrimitive.content)
+        assertEquals("editorial", r["ranking"]!!.jsonPrimitive.content)
+        assertEquals(true, r["enabled"]!!.jsonPrimitive.boolean)
+        assertEquals(40, r["limit"]!!.jsonPrimitive.int)
+    }
+}

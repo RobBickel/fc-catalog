@@ -46,7 +46,8 @@ class HomeCache(private val store: CatalogStore, private val ttlMs: Long = 30_00
 
 fun Application.module(store: CatalogStore, adminToken: String, assetsDir: File? = null) {
     val home = HomeCache(store)
-    install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true; encodeDefaults = false; explicitNulls = false }) }
+    // Defaults are sent (a rail's kind and ranking default to editorial; clients must see them); nulls are left out.
+    install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }) }
 
     suspend fun ApplicationCall.isAdmin(): Boolean {
         val token = request.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ")?.trim()

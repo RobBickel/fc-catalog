@@ -6,5 +6,11 @@ Numbers behind any "at scale" claim (CLAUDE.md §6). Measured, never estimated.
 |---|---|---|---|
 | 2026-12-17 | Dev Mac (Apple silicon), Postgres 17 in Docker, 8 seeded titles | k6 `load/home.js`, 20 VUs, 30 s, `GET /v1/home` (2 Postgres queries per request, no cache) | 2,816 req/s, p50 6.7 ms, p95 10.1 ms, p99 14.4 ms, 0 errors |
 
+| 2026-12-17 | Dev Mac, Postgres 17 in Docker, **1,000,000 synthetic titles** (`scripts/synthetic-catalog.sql`, 722 MB), 200k with metrics | Admin query API, median of 5 warm runs | newest first 12 ms · by views 8 ms · by name 7 ms · search "silent" 99 ms · genre + by views 22 ms · status filter 9 ms · 40 pages deep by views 7 ms/page · facets 400 ms cold, 2 ms cached (60 s) · **worst: two selective filters with no match 685 ms** |
+
+Before metrics moved onto the title row (V3), sorting by views joined a separate table: 219 ms per page, 223 ms per page
+deep. The worst case (genre + type with zero matches, sorted by date) walks the date index and counts the whole table;
+it's the measured trigger for a search engine (OpenSearch) behind the admin query once it matters (§6.1a).
+
 Not a production number: one machine runs the load generator, the service and the database. Next: a cache for
 `/v1/home` (it changes only on admin writes) and a run on separate load and service hosts.

@@ -39,17 +39,24 @@ class PostgresStore(private val ds: DataSource, private val clock: Clock = Clock
 
     override fun upsert(title: Title, source: String): TitleRecord = tx { c ->
         val data = json.encodeToString(Title.serializer(), title)
-        val updated = c.prepareStatement("UPDATE titles SET data = ?::jsonb, updated_at = ? WHERE id = ?").use {
-            it.setString(1, data); it.setTimestamp(2, now()); it.setString(3, title.id); it.executeUpdate()
+        // The query columns (name, year, type, genres, duration) mirror the JSON so search, filters and sorts use indexes.
+        val updated = c.prepareStatement("UPDATE titles SET data = ?::jsonb, updated_at = ?, name = ?, year = ?, type = ?, genres = ?, duration_sec = ? WHERE id = ?").use {
+            it.setString(1, data); it.setTimestamp(2, now()); bindColumns(c, it, 3, title); it.setString(8, title.id); it.executeUpdate()
         }
         if (updated == 0) {
-            c.prepareStatement("INSERT INTO titles (id, data, status, source, updated_at) VALUES (?, ?::jsonb, ?, ?, ?)").use {
+            c.prepareStatement("INSERT INTO titles (id, data, status, source, updated_at, name, year, type, genres, duration_sec) VALUES (?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?)").use {
                 it.setString(1, title.id); it.setString(2, data); it.setString(3, Status.RECEIVED.wire); it.setString(4, source); it.setTimestamp(5, now())
+                bindColumns(c, it, 6, title)
                 it.executeUpdate()
             }
             history(c, title.id, null, Status.RECEIVED, source, null)
         }
         getIn(c, title.id)!!
+    }
+
+    private fun bindColumns(c: Connection, st: java.sql.PreparedStatement, from: Int, t: Title) {
+        st.setString(from, t.name); st.setInt(from + 1, t.year); st.setString(from + 2, t.type ?: "movie")
+        st.setArray(from + 3, c.createArrayOf("text", t.genres.toTypedArray())); st.setInt(from + 4, t.durationSec)
     }
 
     private fun getIn(c: Connection, id: String): TitleRecord? =
@@ -86,6 +93,99 @@ class PostgresStore(private val ds: DataSource, private val clock: Clock = Clock
         c.prepareStatement("SELECT * FROM rails ORDER BY position").use { st -> st.executeQuery().use { rs -> buildList {
             while (rs.next()) add(Rail(rs.getString("id"), rs.getString("name"), (rs.getArray("title_ids").array as Array<*>).map { it as String }))
         } } }
+    }
+
+    // Sort expression, direction (true = descending) and how to bind a cursor value. Ties always break on id ascending.
+    private data class SortSpec(val expr: String, val desc: Boolean, val bind: (java.sql.PreparedStatement, Int, String) -> Unit, val read: (java.sql.ResultSet) -> String)
+    private val sorts = mapOf(
+        "updated" to SortSpec("t.updated_at", true, { st, i, v -> st.setTimestamp(i, Timestamp.from(java.time.Instant.parse(v))) }, { it.getTimestamp("sort_v").toInstant().toString() }),
+        "name" to SortSpec("lower(t.name)", false, { st, i, v -> st.setString(i, v) }, { it.getString("sort_v") }),
+        "year" to SortSpec("COALESCE(t.year, -1)", true, { st, i, v -> st.setInt(i, v.toInt()) }, { it.getInt("sort_v").toString() }),
+        "views30d" to SortSpec("t.m_views30d", true, { st, i, v -> st.setInt(i, v.toInt()) }, { it.getInt("sort_v").toString() }),
+        "hook" to SortSpec("COALESCE(t.m_hook, -1)", true, { st, i, v -> st.setDouble(i, v.toDouble()) }, { it.getDouble("sort_v").toString() }),
+        "completion" to SortSpec("COALESCE(t.m_completion, -1)", true, { st, i, v -> st.setDouble(i, v.toDouble()) }, { it.getDouble("sort_v").toString() }),
+    )
+
+    override fun query(q: TitleQuery, countCap: Int): TitlePage = tx { c ->
+        val spec = sorts[q.sort] ?: sorts.getValue("updated")
+        val where = mutableListOf<String>(); val binds = mutableListOf<(java.sql.PreparedStatement, Int) -> Unit>()
+        if (!q.q.isNullOrBlank()) {
+            val like = "%" + q.q.lowercase().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            where += "lower(t.name) LIKE ?"; binds += { st, i -> st.setString(i, like) }
+        }
+        if (!q.status.isNullOrEmpty()) { where += "t.status = ANY(?)"; binds += { st, i -> st.setArray(i, c.createArrayOf("text", q.status.map { it.wire }.toTypedArray())) } }
+        if (q.genre != null) { where += "t.genres @> ARRAY[?]::text[]"; binds += { st, i -> st.setString(i, q.genre) } }
+        if (q.type != null) { where += "t.type = ?"; binds += { st, i -> st.setString(i, q.type) } }
+        val filters = where.toList(); val filterBinds = binds.toList()
+        val cursor = q.cursor?.let { Cursor.decode(it, q.sort) }
+        if (cursor != null) {
+            val (_, v, id) = cursor
+            // Keyset: rows after (v, id) in (expr desc|asc, id asc) order.
+            where += "(${spec.expr} ${if (spec.desc) "<" else ">"} ? OR (${spec.expr} = ? AND t.id > ?))"
+            binds += { st, i -> spec.bind(st, i, v!!); spec.bind(st, i + 1, v); st.setString(i + 2, id) }
+        }
+        val from = "FROM titles t"
+        fun whereSql(w: List<String>) = if (w.isEmpty()) "" else "WHERE " + w.joinToString(" AND ")
+        fun bindAll(st: java.sql.PreparedStatement, b: List<(java.sql.PreparedStatement, Int) -> Unit>) {
+            var i = 1
+            for (f in b) { f(st, i); i += if (f === binds.lastOrNull() && cursor != null) 3 else 1 }
+        }
+        val sql = """SELECT t.*, ${spec.expr} AS sort_v
+            $from ${whereSql(where)} ORDER BY ${spec.expr} ${if (spec.desc) "DESC" else "ASC"}, t.id ASC LIMIT ?"""
+        val rows = mutableListOf<TitleRow>(); var lastSort: String? = null
+        c.prepareStatement(sql).use { st ->
+            bindAll(st, binds); st.setInt(binds.size + (if (cursor != null) 2 else 0) + 1, q.limit + 1)
+            st.executeQuery().use { rs ->
+                while (rs.next() && rows.size < q.limit + 1) {
+                    val rec = record(rs)
+                    val m = rs.getTimestamp("m_updated_at")?.let { at ->
+                        MetricRow(rec.title.id, rs.getInt("m_views30d"), rs.getInt("m_sessions"), rs.getObject("m_hook") as Double?, rs.getObject("m_completion") as Double?,
+                            rs.getObject("m_avg_watched") as Double?, rs.getObject("m_problem_rate") as Double?)
+                            .toMetrics(rec.title.durationSec, at.toInstant().toString())
+                    }
+                    if (rows.size < q.limit) lastSort = spec.read(rs)
+                    rows += TitleRow(rec.title, rec.status, rec.source, rec.updatedAt, m)
+                }
+            }
+        }
+        val more = rows.size > q.limit
+        val page = rows.take(q.limit)
+        val count = c.prepareStatement("SELECT count(*) FROM (SELECT 1 $from ${whereSql(filters)} LIMIT ?) x").use { st ->
+            var i = 1; for (f in filterBinds) { f(st, i); i++ }
+            st.setInt(i, countCap + 1)
+            st.executeQuery().use { it.next(); it.getInt(1) }
+        }
+        TitlePage(page, if (more) Cursor.encode(q.sort, lastSort, page.last().title.id) else null, minOf(count, countCap), count > countCap)
+    }
+
+    // Facets scan the table, so they're cached for a minute; they feed filter counts, not decisions.
+    @Volatile private var facetCache: Pair<Long, Facets>? = null
+    override fun facets(): Facets {
+        facetCache?.let { (at, f) -> if (System.currentTimeMillis() - at < 60_000) return f }
+        return tx { c ->
+            val status = c.prepareStatement("SELECT status, count(*) FROM titles GROUP BY status").use { st ->
+                st.executeQuery().use { rs -> buildMap { while (rs.next()) put(rs.getString(1), rs.getInt(2)) } }
+            }
+            val genres = c.prepareStatement("SELECT g, count(*) FROM titles, unnest(genres) g GROUP BY g ORDER BY 2 DESC LIMIT 200").use { st ->
+                st.executeQuery().use { rs -> buildMap { while (rs.next()) put(rs.getString(1), rs.getInt(2)) } }
+            }
+            Facets(status.values.sum(), status, genres)
+        }.also { facetCache = System.currentTimeMillis() to it }
+    }
+
+    override fun replaceMetrics(rows: List<MetricRow>) = tx { c ->
+        // Clear only rows that had metrics (partial index), then write the new rollup.
+        c.prepareStatement("""UPDATE titles SET m_views30d = 0, m_sessions = NULL, m_hook = NULL, m_completion = NULL, m_avg_watched = NULL,
+            m_problem_rate = NULL, m_updated_at = NULL WHERE m_updated_at IS NOT NULL""").use { it.executeUpdate() }
+        c.prepareStatement("""UPDATE titles SET m_views30d = ?, m_sessions = ?, m_hook = ?, m_completion = ?, m_avg_watched = ?, m_problem_rate = ?,
+            m_updated_at = ? WHERE id = ?""").use { st ->
+            for (r in rows) {
+                st.setInt(1, r.views); st.setInt(2, r.sessions); st.setObject(3, r.hook); st.setObject(4, r.completion)
+                st.setObject(5, r.avgWatchedSec); st.setObject(6, r.problemRate); st.setTimestamp(7, now()); st.setString(8, r.titleId); st.addBatch()
+            }
+            st.executeBatch()
+        }
+        Unit
     }
 
     override fun setRails(rails: List<Rail>) = tx { c ->

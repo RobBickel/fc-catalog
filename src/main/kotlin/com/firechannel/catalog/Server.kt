@@ -47,7 +47,16 @@ fun Application.module(store: CatalogStore, adminToken: String, assetsDir: File?
         if (assetsDir != null) staticFiles("/v1", assetsDir) { exclude { it.name.endsWith(".json") } }
 
         route("/admin/v1") {
-            get("/titles") { if (call.isAdmin()) call.respond(store.all()) }
+            get("/titles") {
+                if (!call.isAdmin()) return@get
+                val p = call.request.queryParameters
+                val sort = p["sort"] ?: "updated"
+                if (sort !in SORTS) return@get call.problem(HttpStatusCode.BadRequest, "bad_request", "sort must be one of $SORTS")
+                val status = p["status"]?.split(',')?.filter { it.isNotBlank() }?.map { Status.parse(it) ?: return@get call.problem(HttpStatusCode.BadRequest, "bad_request", "unknown status $it") }
+                val limit = (p["limit"]?.toIntOrNull() ?: 50).coerceIn(1, 200)
+                call.respond(store.query(TitleQuery(p["q"], status, p["genre"], p["type"], sort, limit, p["cursor"])))
+            }
+            get("/facets") { if (call.isAdmin()) call.respond(store.facets()) }
             get("/titles/{id}") {
                 if (!call.isAdmin()) return@get
                 call.respond(store.get(call.parameters["id"]!!) ?: return@get call.problem(HttpStatusCode.NotFound, "not_found"))

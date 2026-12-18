@@ -262,6 +262,96 @@
           }
         }
       ]
+    },
+    {
+      "name": "admin query: a page with total and metrics",
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{adminToken}}",
+              "type": "string"
+            }
+          ]
+        },
+        "url": {
+          "raw": "{{base}}/admin/v1/titles?sort=name&limit=2",
+          "host": [
+            "{{base}}"
+          ],
+          "path": [
+            "admin",
+            "v1",
+            "titles"
+          ],
+          "query": [
+            {
+              "key": "sort",
+              "value": "name"
+            },
+            {
+              "key": "limit",
+              "value": "2"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('page shape', () => { pm.response.to.have.status(200); const p = pm.response.json(); pm.expect(p.items.length).to.eql(2); pm.expect(p).to.have.keys(['items','nextCursor','total','totalIsEstimate']); pm.expect(p.nextCursor).to.be.a('string'); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "admin query: unknown sort is 400",
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{adminToken}}",
+              "type": "string"
+            }
+          ]
+        },
+        "url": {
+          "raw": "{{base}}/admin/v1/titles?sort=bogus",
+          "host": [
+            "{{base}}"
+          ],
+          "path": [
+            "admin",
+            "v1",
+            "titles"
+          ],
+          "query": [
+            {
+              "key": "sort",
+              "value": "bogus"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('400', () => pm.response.to.have.status(400));"
+            ]
+          }
+        }
+      ]
     }
   ]
 }
